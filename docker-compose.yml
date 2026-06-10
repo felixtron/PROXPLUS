@@ -1,0 +1,136 @@
+version: '3.8'
+
+# Docker Compose para desarrollo local
+# Producción: docker-compose.prod.yml
+
+services:
+  api:
+    build:
+      context: .
+      dockerfile: ./apps/api/Dockerfile
+    container_name: proxplus-api-dev
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    env_file:
+      - .env.local
+    environment:
+      - NODE_ENV=development
+    volumes:
+      - ./apps/api:/app
+      - /app/node_modules
+    networks:
+      - proxplus-dev
+    depends_on:
+      - db
+      - redis
+      - minio
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3000/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 40s
+
+  worker:
+    build:
+      context: .
+      dockerfile: ./apps/api/Dockerfile
+    container_name: proxplus-worker-dev
+    restart: unless-stopped
+    command: npm run start:worker:dev
+    env_file:
+      - .env.local
+    environment:
+      - NODE_ENV=development
+    volumes:
+      - ./apps/api:/app
+      - /app/node_modules
+    networks:
+      - proxplus-dev
+    depends_on:
+      - db
+      - redis
+
+  db:
+    image: pgvector/pgvector:pg16
+    container_name: proxplus-db-dev
+    restart: unless-stopped
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_DB: proxplus
+      POSTGRES_USER: proxplus
+      POSTGRES_PASSWORD: proxplus_dev_password
+    volumes:
+      - proxplus_pgdata_dev:/var/lib/postgresql/data
+    networks:
+      - proxplus-dev
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U proxplus"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: proxplus-redis-dev
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - proxplus_redisdata_dev:/data
+    networks:
+      - proxplus-dev
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  minio:
+    image: minio/minio:latest
+    container_name: proxplus-minio-dev
+    restart: unless-stopped
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    environment:
+      MINIO_ROOT_USER: proxplus
+      MINIO_ROOT_PASSWORD: proxplus_dev_password
+    command: server /data --console-address ":9001"
+    volumes:
+      - proxplus_miniodata_dev:/data
+    networks:
+      - proxplus-dev
+
+  # Dashboard (Next.js) - opcional en dev
+  dashboard:
+    build:
+      context: .
+      dockerfile: ./apps/dashboard/Dockerfile
+    container_name: proxplus-dashboard-dev
+    restart: unless-stopped
+    ports:
+      - "3001:3000"
+    env_file:
+      - .env.local
+    environment:
+      - NODE_ENV=development
+      - NEXT_PUBLIC_API_URL=http://localhost:3000
+    volumes:
+      - ./apps/dashboard:/app
+      - /app/node_modules
+    networks:
+      - proxplus-dev
+    depends_on:
+      - api
+
+volumes:
+  proxplus_pgdata_dev:
+  proxplus_redisdata_dev:
+  proxplus_miniodata_dev:
+
+networks:
+  proxplus-dev:
+    driver: bridge

@@ -1,0 +1,221 @@
+version: '3.8'
+
+# Docker Compose para producción en VPS-2 (panel-prosuite-2)
+# Ruta en VPS: /opt/stacks/proxplus/docker-compose.prod.yml
+# Directiva: healthcheck, labels Traefik, limits, /opt/stacks/, json logging
+
+services:
+  # ==========================================
+  # API Principal (NestJS)
+  # ==========================================
+  proxplus-api:
+    image: ghcr.io/prosuite/proxplus-api:${TAG:-latest}
+    container_name: proxplus-api
+    restart: unless-stopped
+    mem_limit: 1g
+    cpus: 1.0
+    env_file: .env.production
+    environment:
+      - NODE_ENV=production
+    networks:
+      - dokploy-network
+      - proxplus-internal
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3000/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 40s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.proxplus-api.rule=Host(`prox.prosuite.pro`) || HostRegexp(`{subdomain:[a-z0-9-]+}.prosuite.pro`)"
+      - "traefik.http.routers.proxplus-api.entrypoints=websecure"
+      - "traefik.http.routers.proxplus-api.tls.certresolver=letsencrypt"
+      - "traefik.http.services.proxplus-api.loadbalancer.server.port=3000"
+      - "traefik.docker.network=dokploy-network"
+      # OCI Labels
+      - "org.opencontainers.image.source=https://github.com/felixtron/PROXPLUS"
+      - "org.opencontainers.image.revision=${GIT_SHA:-unknown}"
+      - "prosuite.client=PROXPLUS"
+      - "prosuite.stack=proxplus"
+
+  # ==========================================
+  # Worker (BullMQ)
+  # ==========================================
+  proxplus-worker:
+    image: ghcr.io/prosuite/proxplus-api:${TAG:-latest}
+    container_name: proxplus-worker
+    command: node dist/main-worker.js
+    restart: unless-stopped
+    mem_limit: 512m
+    cpus: 0.5
+    env_file: .env.production
+    environment:
+      - NODE_ENV=production
+    networks:
+      - proxplus-internal
+    healthcheck:
+      test: ["CMD-SHELL", "pgrep -f main-worker.js || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    labels:
+      - "prosuite.client=PROXPLUS"
+      - "prosuite.stack=proxplus-worker"
+    depends_on:
+      - proxplus-db
+      - proxplus-redis
+
+  # ==========================================
+  # PostgreSQL + pgvector
+  # ==========================================
+  proxplus-db:
+    image: pgvector/pgvector:pg16
+    container_name: proxplus-db
+    restart: unless-stopped
+    mem_limit: 512m
+    cpus: 0.5
+    environment:
+      POSTGRES_DB: proxplus
+      POSTGRES_USER: proxplus
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+    env_file: .env.production
+    volumes:
+      - proxplus_pgdata:/var/lib/postgresql/data
+    networks:
+      - proxplus-internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U proxplus"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    labels:
+      - "prosuite.client=PROXPLUS"
+      - "prosuite.stack=proxplus-db"
+
+  # ==========================================
+  # Redis (Cache + Queue)
+  # ==========================================
+  proxplus-redis:
+    image: redis:7-alpine
+    container_name: proxplus-redis
+    restart: unless-stopped
+    mem_limit: 256m
+    cpus: 0.25
+    command: redis-server --maxmemory 192mb --maxmemory-policy allkeys-lru
+    volumes:
+      - proxplus_redisdata:/data
+    networks:
+      - proxplus-internal
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    labels:
+      - "prosuite.client=PROXPLUS"
+      - "prosuite.stack=proxplus-redis"
+
+  # ==========================================
+  # MinIO (S3-compatible)
+  # ==========================================
+  proxplus-minio:
+    image: minio/minio:latest
+    container_name: proxplus-minio
+    restart: unless-stopped
+    mem_limit: 512m
+    cpus: 0.5
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+    env_file: .env.production
+    volumes:
+      - proxplus_miniodata:/data
+    networks:
+      - proxplus-internal
+      - dokploy-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.proxplus-minio.rule=Host(`minio.prosuite.pro`)"
+      - "traefik.http.routers.proxplus-minio.entrypoints=websecure"
+      - "traefik.http.routers.proxplus-minio.tls.certresolver=letsencrypt"
+      - "traefik.http.services.proxplus-minio.loadbalancer.server.port=9001"
+      - "prosuite.client=PROXPLUS"
+      - "prosuite.stack=proxplus-minio"
+
+  # ==========================================
+  # Dashboard (Next.js 15) — Phase 4
+  # ==========================================
+  # proxplus-dashboard:
+  #   image: ghcr.io/prosuite/proxplus-dashboard:${TAG:-latest}
+  #   container_name: proxplus-dashboard
+  #   restart: unless-stopped
+  #   mem_limit: 512m
+  #   cpus: 0.5
+  #   env_file: .env.production
+  #   environment:
+  #     - NODE_ENV=production
+  #     - NEXT_PUBLIC_API_URL=https://prox.prosuite.pro
+  #   networks:
+  #     - dokploy-network
+  #   healthcheck:
+  #     test: ["CMD", "wget", "-qO-", "http://localhost:3000/health"]
+  #     interval: 30s
+  #     timeout: 5s
+  #     retries: 3
+  #   logging:
+  #     driver: json-file
+  #     options:
+  #       max-size: "10m"
+  #       max-file: "3"
+  #   labels:
+  #     - "traefik.enable=true"
+  #     - "traefik.http.routers.proxplus-dashboard.rule=Host(`dashboard.prosuite.pro`) || HostRegexp(`{subdomain:[a-z0-9-]+}.prosuite.pro`) && PathPrefix(`/dashboard`)"
+  #     - "traefik.http.routers.proxplus-dashboard.entrypoints=websecure"
+  #     - "traefik.http.routers.proxplus-dashboard.tls.certresolver=letsencrypt"
+  #     - "traefik.http.services.proxplus-dashboard.loadbalancer.server.port=3000"
+  #     - "prosuite.client=PROXPLUS"
+  #     - "prosuite.stack=proxplus-dashboard"
+
+volumes:
+  proxplus_pgdata:
+  proxplus_redisdata:
+  proxplus_miniodata:
+
+networks:
+  dokploy-network:
+    external: true
+  proxplus-internal:
+    driver: bridge

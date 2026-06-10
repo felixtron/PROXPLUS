@@ -1,0 +1,679 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ==========================================
+// TENANT
+// ==========================================
+model Tenant {
+  id                String   @id @default(cuid())
+  subdomain         String   @unique
+  customDomain      String?  @unique
+  name              String
+  status            TenantStatus @default(active)
+  
+  stripeAccountId   String?
+  stripeCustomerId  String?
+  plan              String   @default("starter") // starter, growth, enterprise
+  features          Json     @default("{\"whatsapp\": true, \"email\": false, \"webchat\": true, \"social\": false}")
+  
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  // Relations
+  contacts          Contact[]
+  conversations     Conversation[]
+  messages          Message[]
+  apiKeys           ApiKey[]
+  users             User[]
+  channels          Channel[]
+  webhooks          Webhook[]
+  tenantContext     TenantContext?
+  onboardingState   OnboardingState?
+  campaigns         Campaign[]
+  campaignMessages  CampaignMessage[]
+  mediaAssets       MediaAsset[]
+  agentDecisions    AgentDecision[]
+  inboundMessages   InboundMessage[]
+  sequenceSteps     SequenceStep[]
+
+  @@index([subdomain])
+  @@index([status])
+  @@index([stripeAccountId])
+}
+
+enum TenantStatus {
+  active
+  suspended
+  cancelled
+  pending
+}
+
+// ==========================================
+// API KEY
+// ==========================================
+model ApiKey {
+  id          String   @id @default(cuid())
+  tenantId    String
+  tenant      Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  
+  keyHash     String   @unique
+  name        String
+  permissions Json     @default("[\"messages:read\", \"messages:write\", \"contacts:read\", \"contacts:write\"]")
+  
+  lastUsedAt  DateTime?
+  createdAt   DateTime @default(now())
+  revokedAt   DateTime?
+
+  @@index([keyHash])
+  @@index([tenantId])
+}
+
+// ==========================================
+// USER (Dashboard)
+// ==========================================
+model User {
+  id          String   @id @default(cuid())
+  tenantId    String
+  tenant      Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  
+  email       String
+  password    String?
+  role        UserRole @default(agent)
+  firstName   String?
+  lastName    String?
+  avatar      String?
+  
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@unique([tenantId, email])
+  @@index([tenantId])
+}
+
+enum UserRole {
+  admin
+  agent
+  viewer
+  super_admin
+}
+
+// ==========================================
+// CONTACT
+// ==========================================
+model Contact {
+  id            String   @id @default(cuid())
+  tenantId      String
+  tenant        Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  
+  phone         String?
+  email         String?
+  externalId    String?
+  
+  firstName     String?
+  lastName      String?
+  language      String?  // ISO 639-1
+  countryCode   String?  // ISO 3166-1 alpha-2
+  profilePic    String?
+  
+  status        ContactStatus @default(open)
+  tags          String[]
+  lifecycle     String?
+  assigneeId    String?
+  
+  customFields  Json?
+  
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  conversations   Conversation[]
+  messages        Message[]
+  campaignMessages CampaignMessage[]
+  inboundMessages InboundMessage[]
+
+  @@unique([tenantId, phone])
+  @@unique([tenantId, email])
+  @@index([tenantId])
+  @@index([tenantId, status])
+  @@index([tenantId, tags])
+}
+
+enum ContactStatus {
+  open
+  closed
+  blocked
+}
+
+// ==========================================
+// CONVERSATION
+// ==========================================
+model Conversation {
+  id          String   @id @default(cuid())
+  tenantId    String
+  tenant      Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  
+  contactId   String
+  contact     Contact  @relation(fields: [contactId], references: [id], onDelete: Cascade)
+  
+  status      ConversationStatus @default(open)
+  assigneeId  String?
+  channelId   String?
+  channel     Channel? @relation(fields: [channelId], references: [id])
+  
+  priority    Priority @default(normal)
+  
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  messages    Message[]
+  comments    Comment[]
+  inboundMessages InboundMessage[]
+
+  @@index([tenantId])
+  @@index([tenantId, status])
+  @@index([contactId])
+  @@index([createdAt])
+}
+
+enum ConversationStatus {
+  open
+  closed
+  pending
+}
+
+enum Priority {
+  low
+  normal
+  high
+  urgent
+}
+
+// ==========================================
+// MESSAGE
+// ==========================================
+model Message {
+  id              String   @id @default(cuid())
+  tenantId        String
+  tenant          Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  
+  conversationId  String?
+  conversation    Conversation? @relation(fields: [conversationId], references: [id], onDelete: SetNull)
+  
+  contactId       String
+  contact         Contact  @relation(fields: [contactId], references: [id], onDelete: Cascade)
+  
+  channelId       String?
+  channel         Channel? @relation(fields: [channelId], references: [id], onDelete: SetNull)
+  
+  direction       MessageDirection
+  type            MessageType
+  content         String
+  mediaUrl        String?
+  
+  status          MessageStatus @default(pending)
+  externalId      String?
+  metadata        Json?
+  
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@index([tenantId])
+  @@index([conversationId])
+  @@index([contactId])
+  @@index([tenantId, createdAt])
+  @@index([externalId])
+}
+
+enum MessageDirection {
+  inbound
+  outbound
+}
+
+enum MessageType {
+  text
+  image
+  document
+  audio
+  video
+  template
+  location
+  email
+}
+
+enum MessageStatus {
+  pending
+  sent
+  delivered
+  read
+  failed
+  queued
+}
+
+// ==========================================
+// CHANNEL
+// ==========================================
+model Channel {
+  id          String   @id @default(cuid())
+  tenantId    String
+  tenant      Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  
+  type        ChannelType
+  provider    String   // evolution, zernio, resend, socketio
+  config      Json     // credentials, settings
+  
+  status      ChannelStatus @default(active)
+  
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  conversations   Conversation[]
+  messages        Message[]
+  campaignMessages CampaignMessage[]
+  inboundMessages  InboundMessage[]
+
+  @@index([tenantId])
+  @@index([tenantId, status])
+}
+
+enum ChannelType {
+  whatsapp
+  email
+  webchat
+  facebook
+  instagram
+  linkedin
+  tiktok
+  twitter
+  sms
+}
+
+enum ChannelStatus {
+  active
+  inactive
+  error
+  pending_setup
+}
+
+// ==========================================
+// WEBHOOK
+// ==========================================
+model Webhook {
+  id          String   @id @default(cuid())
+  tenantId    String
+  tenant      Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  
+  url         String
+  events      String[]
+  secret      String
+  
+  status      WebhookStatus @default(active)
+  failCount   Int      @default(0)
+  lastFailAt  DateTime?
+  
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([tenantId])
+  @@index([status])
+}
+
+enum WebhookStatus {
+  active
+  paused
+  disabled
+}
+
+// ==========================================
+// COMMENT (Internal)
+// ==========================================
+model Comment {
+  id              String   @id @default(cuid())
+  tenantId        String
+  conversationId  String
+  conversation    Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  
+  userId          String
+  content         String
+  mentions        String[]
+  
+  createdAt       DateTime @default(now())
+
+  @@index([conversationId])
+  @@index([tenantId])
+}
+
+// ==========================================
+// TENANT CONTEXT (RAG)
+// ==========================================
+model TenantContext {
+  id          String   @id @default(cuid())
+  tenantId    String   @unique
+  tenant      Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  
+  name        String
+  description String?
+  type        ContextType @default(knowledge_base)
+  
+  status      ContextStatus @default(active)
+  version     Int      @default(1)
+  
+  chunkCount  Int      @default(0)
+  lastIndexed DateTime?
+  
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  chunks      ContextChunk[]
+
+  @@index([tenantId])
+  @@index([status])
+}
+
+enum ContextType {
+  knowledge_base
+  faq
+  campaign
+  product_catalog
+  brand_voice
+}
+
+enum ContextStatus {
+  active
+  indexing
+  archived
+}
+
+// ==========================================
+// CONTEXT CHUNK (Vector)
+// ==========================================
+model ContextChunk {
+  id              String   @id @default(cuid())
+  tenantContextId String
+  tenantContext   TenantContext @relation(fields: [tenantContextId], references: [id], onDelete: Cascade)
+  tenantId        String
+  
+  content         String
+  embedding       Unsupported("vector(1536)")?
+  
+  metadata        Json?
+  chunkIndex      Int
+  
+  createdAt       DateTime @default(now())
+
+  @@index([tenantContextId])
+  @@index([tenantId])
+}
+
+// ==========================================
+// ONBOARDING STATE
+// ==========================================
+model OnboardingState {
+  id              String   @id @default(cuid())
+  tenantId        String   @unique
+  tenant          Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  
+  step            Int      @default(1)
+  status          OnboardingStatus @default(in_progress)
+  
+  companyProfile  Json?
+  campaignObjectives Json?
+  knowledgeBase   Json?
+  responseConfig  Json?
+  channelConfig   Json?
+  
+  contextReady    Boolean  @default(false)
+  aiEnabled       Boolean  @default(false)
+  
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@index([tenantId])
+  @@index([status])
+}
+
+enum OnboardingStatus {
+  in_progress
+  completed
+  abandoned
+  pending_activation
+}
+
+// ==========================================
+// CAMPAIGN
+// ==========================================
+model Campaign {
+  id              String   @id @default(cuid())
+  tenantId        String
+  tenant          Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  
+  name            String
+  objective       CampaignObjective @default(awareness)
+  status          CampaignStatus @default(draft)
+  
+  channels        ChannelType[]
+  targetAudience  Json?
+  content         Json?
+  
+  schedule        Json?
+  
+  totalSent       Int      @default(0)
+  totalDelivered  Int      @default(0)
+  totalFailed     Int      @default(0)
+  totalRead       Int      @default(0)
+  
+  warmUpPhase     String?
+  warmUpLimit     Int?
+  
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  campaignMessages CampaignMessage[]
+  mediaAssets      MediaAsset[]
+  sequenceSteps    SequenceStep[]
+
+  @@index([tenantId])
+  @@index([status])
+  @@index([createdAt])
+}
+
+enum CampaignObjective {
+  sales
+  awareness
+  engagement
+  retention
+  appointment
+  lead_capture
+}
+
+enum CampaignStatus {
+  draft
+  scheduled
+  active
+  paused
+  completed
+  failed
+}
+
+// ==========================================
+// CAMPAIGN MESSAGE
+// ==========================================
+model CampaignMessage {
+  id              String   @id @default(cuid())
+  tenantId        String
+  tenant          Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  
+  campaignId      String
+  campaign        Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  
+  contactId       String
+  contact         Contact  @relation(fields: [contactId], references: [id], onDelete: Cascade)
+  
+  channelId       String?
+  channel         Channel? @relation(fields: [channelId], references: [id])
+  
+  channelType     ChannelType
+  status          MessageStatus @default(pending)
+  
+  sentAt          DateTime?
+  deliveredAt     DateTime?
+  readAt          DateTime?
+  failedAt        DateTime?
+  failedReason    String?
+  
+  externalId      String?
+  
+  createdAt       DateTime @default(now())
+
+  @@index([tenantId])
+  @@index([campaignId])
+  @@index([contactId])
+  @@index([status])
+}
+
+// ==========================================
+// MEDIA ASSET
+// ==========================================
+model MediaAsset {
+  id          String   @id @default(cuid())
+  tenantId    String
+  tenant      Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  
+  campaignId  String?
+  campaign    Campaign? @relation(fields: [campaignId], references: [id], onDelete: SetNull)
+  
+  originalUrl String
+  webpUrl     String
+  thumbnailUrl String
+  
+  fileName    String
+  fileSize    Int
+  mimeType    String
+  width       Int?
+  height      Int?
+  
+  createdAt   DateTime @default(now())
+
+  @@index([tenantId])
+  @@index([campaignId])
+}
+
+// ==========================================
+// INBOUND MESSAGE
+// ==========================================
+model InboundMessage {
+  id              String   @id @default(cuid())
+  tenantId        String
+  tenant          Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  
+  channelId       String
+  channel         Channel  @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  
+  contactId       String
+  contact         Contact  @relation(fields: [contactId], references: [id], onDelete: Cascade)
+  
+  conversationId  String
+  conversation    Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  
+  rawPayload      Json
+  direction       MessageDirection @default(inbound)
+  type            MessageType
+  content         String
+  mediaUrl        String?
+  language        String?
+  
+  status          InboundStatus @default(received)
+  
+  agentDecisionId String? @unique
+  agentDecision   AgentDecision? @relation(fields: [agentDecisionId], references: [id], onDelete: SetNull)
+  
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@index([tenantId])
+  @@index([contactId])
+  @@index([conversationId])
+  @@index([status])
+  @@index([createdAt])
+}
+
+enum InboundStatus {
+  received
+  normalizing
+  enriching
+  rag_retrieving
+  agent_deciding
+  responding
+  sent
+  escalated
+  failed
+}
+
+// ==========================================
+// AGENT DECISION
+// ==========================================
+model AgentDecision {
+  id              String   @id @default(cuid())
+  tenantId        String
+  tenant          Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  
+  inboundMessageId String   @unique
+  inboundMessage   InboundMessage?
+  
+  intent          String
+  confidence      Float
+  reasoning       Json
+  
+  actions         Json
+  ragQuery        String?
+  ragResults      Json?
+  
+  generatedContent String?
+  responseType    ResponseType @default(ai_response)
+  
+  escalatedTo     String?
+  escalationReason String?
+  
+  modelUsed       String
+  tokensUsed      Int?
+  latencyMs       Int?
+  
+  createdAt       DateTime @default(now())
+
+  @@index([tenantId])
+  @@index([intent])
+  @@index([createdAt])
+}
+
+enum ResponseType {
+  ai_response
+  human_escalation
+  template_fallback
+  no_action
+}
+
+// ==========================================
+// SEQUENCE STEP (Drip Campaign)
+// ==========================================
+model SequenceStep {
+  id              String   @id @default(cuid())
+  tenantId        String
+  tenant          Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  
+  campaignId      String
+  campaign        Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  
+  stepNumber      Int
+  delayHours      Int
+  
+  content         Json
+  
+  createdAt       DateTime @default(now())
+
+  @@index([campaignId])
+  @@index([stepNumber])
+}
