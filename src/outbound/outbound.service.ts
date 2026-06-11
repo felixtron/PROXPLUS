@@ -1,9 +1,17 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { Resend } from 'resend';
 
 @Injectable()
 export class OutboundService {
-  constructor(private readonly prisma: PrismaService) {}
+  private resend: Resend;
+
+  constructor(private readonly prisma: PrismaService) {
+    const resendApiKey = process.env.RESEND_API_KEY;
+    if (resendApiKey) {
+      this.resend = new Resend(resendApiKey);
+    }
+  }
 
   async send(tenantId: string, contactId: string, channelId: string, content: string, type: string = 'text') {
     // 1. Validate tenant, contact, channel
@@ -44,26 +52,78 @@ export class OutboundService {
       },
     });
 
-    // 4. Update conversation
-    await this.prisma.conversation.update({
-      where: { id: conversation.id },
-      data: { updatedAt: new Date() },
-    });
+    // 4. Send via provider based on channel type
+    let result: any;
+    try {
+      if (channel.type === 'email' && contact.email) {
+        result = await this.sendEmail(contact.email, content, tenant.name);
+      } else {
+        // TODO: Implement WhatsApp (Evolution API), Social (Zernio), etc.
+        result = { success: true, provider: channel.provider, note: 'Provider not yet implemented' };
+      }
 
-    // 5. TODO: Send via provider (Evolution, Zernio, Resend, etc.)
-    // Placeholder: mark as sent
-    await this.prisma.message.update({
-      where: { id: message.id },
-      data: { status: 'sent' },
-    });
+      // 5. Update message status
+      await this.prisma.message.update({
+        where: { id: message.id },
+        data: { 
+          status: result.success ? 'sent' : 'failed',
+          externalId: result.messageId || null,
+          metadata: { provider: channel.provider, result: result.note || 'sent' },
+        },
+      });
 
-    return {
-      id: message.id,
-      conversationId: conversation.id,
-      status: 'sent',
-      provider: channel.provider,
-      timestamp: new Date().toISOString(),
-    };
+      // 6. Update conversation
+      await this.prisma.conversation.update({
+        where: { id: conversation.id },
+        data: { updatedAt: new Date() },
+      });
+
+      return {
+        id: message.id,
+        conversationId: conversation.id,
+        status: result.success ? 'sent' : 'failed',
+        provider: channel.provider,
+        result: result.note || 'sent',
+        timestamp: new Date().toISOString(),
+      };
+    } catch (error) {
+      await this.prisma.message.update({
+        where: { id: message.id },
+        data: { 
+          status: 'failed',
+          metadata: { error: error.message },
+        },
+      });
+
+      throw error;
+    }
+  }
+
+  async sendEmail(to: string, content: string, fromName: string) {
+    if (!this.resend) {
+      return { success: false, note: 'Resend not configured' };
+    }
+
+    try {
+      const result = await this.resend.emails.send({
+        from: `${fromName} <onboarding@resend.dev>`,
+        to: [to],
+        subject: 'Message from ' + fromName,
+        text: content,
+      });
+
+      if (result.error) {
+        return { success: false, note: result.error.message };
+      }
+
+      return { 
+        success: true, 
+        messageId: result.data?.id,
+        note: 'Email sent successfully',
+      };
+    } catch (error) {
+      return { success: false, note: error.message };
+    }
   }
 
   async getStatus(tenantId: string, messageId: string) {
@@ -76,6 +136,7 @@ export class OutboundService {
             firstName: true,
             lastName: true,
             phone: true,
+            email: true,
           },
         },
         channel: {

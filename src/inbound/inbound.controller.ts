@@ -1,13 +1,27 @@
 import { Controller, Post, Body, Get, Query } from '@nestjs/common';
 import { InboundService } from './inbound.service';
+import { EvolutionService } from '../evolution/evolution.service';
 
 @Controller('inbound')
 export class InboundController {
-  constructor(private readonly inboundService: InboundService) {}
+  constructor(
+    private readonly inboundService: InboundService,
+    private readonly evolutionService: EvolutionService,
+  ) {}
 
   @Post('receive')
   async receive(@Body() body: { tenantId: string; channelId: string; payload: any }) {
     return this.inboundService.receive(body.tenantId, body.channelId, body.payload);
+  }
+
+  @Post('webhook/evolution')
+  async evolutionWebhook(
+    @Body() payload: any,
+    @Query('tenantId') tenantId: string,
+    @Query('channelId') channelId: string,
+  ) {
+    const normalized = this.evolutionService.normalizeWebhookPayload(payload);
+    return this.inboundService.receive(tenantId, channelId, normalized);
   }
 
   @Get('messages')
