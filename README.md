@@ -13,8 +13,8 @@
 | Backend | NestJS 11 + TypeScript 5 |
 | ORM | Prisma 6 + PostgreSQL 16 + pgvector |
 | Queue | BullMQ + Redis 7 |
-| Storage | MinIO (S3-compatible) |
-| AI | OpenAI API (GPT-4o, embeddings) |
+| Storage | Cloudflare R2 (S3-compatible) |
+| AI | Google AI (Gemini) |
 | WhatsApp | Evolution API v2 (inbound) + Zernio (broadcasts) |
 | Email | Resend |
 | Social | Zernio (Meta, LinkedIn, TikTok) |
